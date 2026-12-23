@@ -67,7 +67,7 @@ for (const f of fs.readdirSync(MIG_DIR).filter(f => f.endsWith('.sql')).sort()) 
   try { await db.exec(fs.readFileSync(path.join(MIG_DIR, f), 'utf8')); ok(true, f); }
   catch (e) { ok(false, `${f}: ${e.message}`); console.log('\nAbortado.'); process.exit(1); }
 }
-for (const f of ['007_planes_soportes_y_privacidad.sql', '008_permisos_minimos.sql', '009_alta_de_negocios_por_super_admin.sql', '010_encuesta_y_gestion_completa.sql', '011_logos_negocios.sql', '012_super_admin_diagnostico.sql', '013_verificar_recuperacion_cuenta.sql', '014_endurecer_storage_y_rpcs.sql', '015_gestion_kits_super_admin.sql', '016_editar_sucursales_super_admin.sql']) {
+for (const f of ['007_planes_soportes_y_privacidad.sql', '008_permisos_minimos.sql', '009_alta_de_negocios_por_super_admin.sql', '010_encuesta_y_gestion_completa.sql', '011_logos_negocios.sql', '012_super_admin_diagnostico.sql', '013_verificar_recuperacion_cuenta.sql', '014_endurecer_storage_y_rpcs.sql', '015_gestion_kits_super_admin.sql', '016_editar_sucursales_super_admin.sql', '017_antispam_opiniones_repetidas.sql', '018_metricas_por_sucursal.sql']) {
   try { await db.exec(fs.readFileSync(path.join(MIG_DIR, f), 'utf8')); ok(true, `${f} es idempotente`); }
   catch (e) { ok(false, `${f} re-ejecución: ${e.message}`); }
 }
@@ -253,6 +253,25 @@ ok((await q(A, `SELECT public.get_my_supports() AS s`)).rows[0].s.limit === 7, '
 await q(S, `UPDATE public.businesses SET plan_id = (SELECT id FROM public.plans WHERE code='base'), supports_override = NULL WHERE name = 'Cafetería del Sol'`);
 await expectError(q(S, `DELETE FROM public.plans WHERE code = 'base'`), 'No se puede borrar un plan en uso', 'foreign key');
 ok((await q(S, `SELECT * FROM public.get_platform_overview()`)).rows.every(r => r.plan_name && r.supports_limit >= 0), 'Libro mayor incluye plan y soportes');
+
+// Métricas por sucursal (018)
+{
+  const bs = (await q(A, `SELECT public.get_branch_stats(30) AS s`)).rows[0].s;
+  const names = bs.map(x => x.name);
+  ok(bs.length >= 4 && names.includes('Sucursal Oeste') && names.includes('Sucursal Sur'), `get_branch_stats lista TODAS las sucursales de A (${names.join(', ')})`);
+  const oeste = bs.find(x => x.name === 'Sucursal Oeste');
+  ok(Number(oeste.active_supports) === 1 && Number(oeste.total) === 0, 'Sucursal Oeste: 1 soporte (movido) y 0 opiniones en el período');
+  const withResp = bs.find(x => Number(x.total) > 0);
+  const filtered = (await q(A, `SELECT public.get_business_stats(30, '${withResp.branch_id}') AS s`)).rows[0].s;
+  ok(Number(filtered.total) === Number(withResp.total), `get_business_stats filtrado por sucursal coincide (${filtered.total} = ${withResp.total})`);
+  const all = (await q(A, `SELECT public.get_business_stats(30) AS s`)).rows[0].s;
+  ok(Number(all.total) === bs.reduce((acc, x) => acc + Number(x.total), 0), 'La suma por sucursal coincide con el total del negocio');
+  const bsB = (await q(B, `SELECT public.get_branch_stats(30) AS s`)).rows[0].s;
+  ok(bsB.every(x => !names.includes(x.name) || x.name === 'Casa central'), 'B no ve las sucursales de A');
+  const crossB = (await q(B, `SELECT public.get_business_stats(30, '${withResp.branch_id}') AS s`)).rows[0].s;
+  ok(Number(crossB.total) === 0, 'B no puede leer métricas de una sucursal de A');
+  await expectError(as('anon', null, tx => tx.query(`SELECT public.get_branch_stats(30)`)), 'Anon NO puede ver métricas por sucursal', 'permission denied');
+}
 
 // Retención: contactos resueltos > 12 meses se purgan y borran message_sent; los recientes no
 await sub([tokenA, 1, [], 'Retención 1', 'Ana Vieja', 'ana@x.com', null, 'email', true, null]);
@@ -440,6 +459,47 @@ for (let i = 0; i < 25 && !floodErr; i++) {
   catch (e) { floodErr = e.message; }
 }
 ok(floodErr && floodErr.includes('muchas opiniones'), `Límite por QR activado: "${floodErr}"`);
+
+console.log('\n[14b] Anti-repetición: 10 min entre opiniones de la misma persona / dispositivo');
+{
+  const tokLuna = prov.rows[0].r.token;
+  await db.query("UPDATE public.responses SET created_at = now() - interval '2 hours'");
+  const subD = (args) => as('anon', null, tx => tx.query(
+    `SELECT public.submit_feedback($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS r`, args));
+  const back = (mins) => db.query(`UPDATE public.feedback_throttle SET created_at = now() - make_interval(mins => ${mins})`);
+  const DEV1 = 'dev1_abcdefghijklmnop';
+  const DEV2 = 'dev2_abcdefghijklmnop';
+
+  // Con contacto: misma persona (email o teléfono) bloqueada 10 min, aunque cambie de dispositivo
+  await subD([tokLuna, 5, [], null, 'Pedro Lopez', 'pedro@mail.com', '+54 9 381 555-7777', 'whatsapp', true, null, DEV1]);
+  await expectError(subD([tokLuna, 4, [], null, 'Pedro Lopez', 'pedro@mail.com', null, 'email', true, null, DEV2]), 'Mismo email dentro de 10 min → rechazado', 'Probá de nuevo');
+  await expectError(subD([tokLuna, 4, [], null, 'Pedro Lopez', null, '+54 9 381 555-7777', 'whatsapp', true, null, DEV2]), 'Mismo teléfono dentro de 10 min → rechazado', 'Probá de nuevo');
+  // Anónimo: mismo dispositivo bloqueado
+  await expectError(subD([tokLuna, 3, [], null, null, null, null, 'whatsapp', false, null, DEV1]), 'Mismo dispositivo anónimo dentro de 10 min → rechazado', 'Probá de nuevo');
+  // Otra persona / otro dispositivo sí puede
+  const okOther = await subD([tokLuna, 4, [], null, null, null, null, 'whatsapp', false, null, DEV2]);
+  ok(okOther.rows[0].r.success === true, 'Otro dispositivo anónimo sí puede opinar');
+  // Pasados 10 min, la misma persona puede volver a opinar
+  await back(11);
+  const again = await subD([tokLuna, 5, [], null, 'Pedro Lopez', 'pedro@mail.com', null, 'email', true, null, DEV1]);
+  ok(again.rows[0].r.success === true, 'Pasados 10 min la misma persona puede volver a opinar');
+  // Sin device_id (cliente viejo) no se rompe
+  const legacy = await subD([tokLuna, 5, [], null, null, null, null, 'whatsapp', false, null, null]);
+  ok(legacy.rows[0].r.success === true, 'Cliente sin p_device_id sigue funcionando');
+  // Device id inválido se ignora
+  const badDev = await subD([tokLuna, 5, [], null, null, null, null, 'whatsapp', false, null, 'x']);
+  ok(badDev.rows[0].r.success === true, 'Device id inválido se ignora sin romper el envío');
+  // Privacidad: solo hashes y sin acceso desde la API
+  const { rows: thr } = await db.query(`SELECT key_hash FROM public.feedback_throttle`);
+  ok(thr.length > 0 && thr.every(r => /^[0-9a-f]{64}$/.test(r.key_hash)), 'feedback_throttle guarda solo hashes SHA-256 (sin email, teléfono ni device en claro)');
+  await expectError(as('anon', null, tx => tx.query(`SELECT * FROM public.feedback_throttle`)), 'Anon NO puede leer feedback_throttle', 'permission denied');
+  await expectError(as('authenticated', A, tx => tx.query(`SELECT * FROM public.feedback_throttle`)), 'Admin NO puede leer feedback_throttle', 'permission denied');
+  // Depuración automática (> 24 h)
+  await db.query(`UPDATE public.feedback_throttle SET created_at = now() - interval '2 days'`);
+  await subD([tokLuna, 5, [], null, null, null, null, 'whatsapp', false, null, 'dev3_abcdefghijklmnop']);
+  const { rows: [left] } = await db.query(`SELECT count(*)::int n FROM public.feedback_throttle WHERE created_at < now() - interval '1 day'`);
+  ok(left.n === 0, 'Las huellas de más de 24 h se depuran solas');
+}
 
 console.log('\n[15] Auditoría de catálogos Postgres (RLS + privilegios mínimos)');
 const { rows: noRls } = await db.query(`
