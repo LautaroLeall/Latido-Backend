@@ -19,7 +19,7 @@
 
 ## Migraciones (`supabase/migrations/`)
 
-Ejecutables en orden (`001` a `016`); las migraciones `007`–`016` son idempotentes:
+Ejecutables en orden (`001` a `018`); las migraciones `007`–`018` son idempotentes:
 
 - `001`–`004`: esquema base, RLS inicial, Modo Rescate y plantillas semilla.
 - `005`–`008`: seguridad multi-tenant, RPCs con anti-flood/honeypot, planes por soportes, purga de retención (12/24 meses) y permisos mínimos.
@@ -31,6 +31,8 @@ Ejecutables en orden (`001` a `016`); las migraciones `007`–`016` son idempote
 - `014`: endurecimiento de Storage `business-logos` (sin listado público; `SELECT` acotado por tenant) y `check_recovery_account` revocada a `authenticated`.
 - `015`: gestión operativa de kits físicos QR + NFC por Super Admin (`delivered_at`, `kit_notes`, `super_list_kits`, `super_update_kit`, `super_create_kit`).
 - `016`: edición del nombre de sucursales por Admin del negocio y Super Admin (`branches_update` + `tg_branches_protect`).
+- `017`: anti-spam de opiniones repetidas (10 min por persona/dispositivo, tope por red; tabla `feedback_throttle` solo con hashes).
+- `018`: métricas por sucursal en el panel del negocio (`get_business_stats(p_days, p_branch_id)` + `get_branch_stats`).
 
 ---
 
@@ -45,7 +47,7 @@ npm test
 
 Valida automáticamente:
 
-- **188 aserciones** de migraciones, idempotencia, RLS multi-tenant, antiescalada, Modo Rescate, Storage RLS, diagnóstico 0-PII, recuperación verificada, gestión de kits, renombrado de sucursales y auditoría de catálogos Postgres.
+- **210 aserciones** de migraciones, idempotencia, RLS multi-tenant, antiescalada, Modo Rescate, Storage RLS, diagnóstico 0-PII, recuperación verificada, gestión de kits, renombrado de sucursales, anti-spam 10 min, métricas por sucursal y auditoría de catálogos Postgres.
 - **23 verificaciones** de contrato de columnas y FKs con el Frontend.
 - Auditoría de codificación **UTF-8** sin mojibake.
 - Auditoría de seguridad de **Edge Functions** y `config.toml`.
