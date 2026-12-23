@@ -187,3 +187,20 @@ El proyecto `uzcmiuqjugsovhlwcarr` quedó indefinidamente en “Coming up…” 
   - Amplía la política `branches_update` en `public.branches` para permitir renombrar sucursales tanto al administrador del propio negocio como al Super Admin.
   - Agrega validación `chk_branch_name` (`2..60` caracteres) y trigger `tg_branches_protect` (congela `business_id` y `created_at`, aplica `btrim(name)`).
   - Pruebas actualizadas: **188/188 OK** en `migrations.test.mjs`, **23/23** contrato OK, **0** errores UTF-8, **8/8** Edge Function OK.
+
+---
+
+## [2026-12-07] — Migración 017: anti-spam de opiniones repetidas
+
+- Regla: la misma persona (email/teléfono con contacto, o dispositivo si es anónima) puede volver a opinar, pero deben pasar **10 minutos** desde su opinión anterior en ese negocio (cualquier sucursal/soporte). Tope blando por red (IP): 10 opiniones/10 min por negocio, para no bloquear el Wi-Fi compartido del local.
+- Nueva tabla técnica `feedback_throttle` (solo hashes SHA-256, RLS sin políticas, sin acceso de `anon`/`authenticated`, depuración automática a las 24 h).
+- `submit_feedback` suma `p_device_id` opcional (compatible con clientes viejos); el mensaje de bloqueo indica los minutos restantes.
+- Pruebas: **201/201 OK** en `migrations.test.mjs` (sección [14b]).
+
+---
+
+## [2026-12-15] — Migración 018: métricas por sucursal + datos DEMO
+
+- `get_business_stats(p_days, p_branch_id)` acepta filtro opcional por sucursal (compatible con llamadas viejas) y nueva `get_branch_stats(p_days)` con la comparativa de TODAS las sucursales (soportes activos, opiniones, promedio, alertas y última opinión). Ambas `SECURITY INVOKER` (RLS), revocadas a `anon`.
+- Pruebas: **210/210 OK** en `migrations.test.mjs`.
+- Datos de prueba en `supabase/optional/demo/`: `crear-usuarios-demo.mjs` (10 dueños `demoNN.latido@example.com`), `seed_demo.sql` (10 negocios `DEMO · ...` con todos los planes y casos de soportes/sucursales, ~780 reseñas, contactos y rescates) y `borrar_demo.sql` (borra todo lo DEMO en un paso).
